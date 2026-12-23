@@ -125,10 +125,6 @@ class OS {
     static SigAction replaceCrashHandler(SigAction action);
     static int getProfilingSignal(int mode);
     static bool sendSignalToThread(int thread_id, int signo);
-#ifdef _WIN32
-    // Passes the given number of overruns to the handler
-    static bool sendSignalToThread(int thread_id, int signo, int overrun);
-#endif
 
     static void* safeAlloc(size_t size);
     static void safeFree(void* addr, size_t size);
