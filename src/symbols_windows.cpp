@@ -477,6 +477,22 @@ class PEParser {
             return true;
         }
 
+        // Symbols can be also placed next to the profiler library. This is the only option
+        // when attaching to a running process, since its environment cannot be changed.
+        char profiler_path[MAX_PATH];
+        HMODULE profiler_module;
+        DWORD profiler_path_len = 0;
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCSTR)PdbReader::undecorate, &profiler_module)) {
+            profiler_path_len = GetModuleFileNameA(profiler_module, profiler_path, sizeof(profiler_path));
+        }
+        if (profiler_path_len > 0 && profiler_path_len < sizeof(profiler_path)) {
+            const char* profiler_slash = strrchr(profiler_path, '\\');
+            if (profiler_slash != NULL && openPdb(pdb, cv, profiler_path, profiler_slash - profiler_path, NULL, file_name)) {
+                return true;
+            }
+        }
+
         const char* symbol_path = getenv("_NT_SYMBOL_PATH");
         if (symbol_path == NULL) {
             return false;
