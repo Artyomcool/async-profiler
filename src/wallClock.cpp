@@ -139,25 +139,54 @@ u64 WallClock::getThreadFingerprint(void* ucontext) {
     return 0;
 }
 
+// On Windows, a blocked thread handles a sampling request only when it wakes up.
+// The stack trace is still the one of the blocking call, so the sample accounts
+// for all sampling periods skipped in the meantime.
+static inline u64 skippedSamples(siginfo_t* siginfo) {
+#ifdef _WIN32
+    return OS::overrun(siginfo);
+#else
+    return 0;
+#endif
+}
+
 void WallClock::signalHandler(int signo, siginfo_t* siginfo, void* ucontext) {
     u64 start_time = TSC::ticks();
     if (_mode == WALL_BATCH) {
+        u64 skipped = skippedSamples(siginfo);
         u64 fingerprint = getThreadFingerprint(ucontext);
         WallClockEvent event;
         event._start_time = start_time;
         event._time_span = 0;
-        event._thread_state = fingerprint == 0 ? THREAD_RUNNING : THREAD_SLEEPING;
+        event._thread_state = fingerprint == 0 && skipped == 0 ? THREAD_RUNNING : THREAD_SLEEPING;
         event._samples = 1;
         u64 trace = Profiler::instance()->recordSample(ucontext, _interval, WALL_CLOCK_SAMPLE, &event);
         if (fingerprint != 0 && trace != 0) {
             _thread_cpu_time_buf.add(fingerprint, trace);
         }
+        if (skipped != 0 && trace != 0) {
+            // Account for the skipped periods the same way as for a batch of idle samples
+            u64 time_span = (u64)((double)skipped * _interval * TSC::frequency() / NANOTIME_FREQ);
+            WallClockEvent idle_event;
+            idle_event._start_time = start_time - time_span;
+            idle_event._time_span = time_span;
+            idle_event._thread_state = THREAD_SLEEPING;
+            idle_event._samples = skipped;
+            Profiler::instance()->recordExternalSamples(skipped, skipped * _interval, trace >> 32, (u32)trace,
+                                                        WALL_CLOCK_SAMPLE, &idle_event);
+        }
     } else {
         ExecutionEvent event(start_time);
+        u64 skipped = 0;
         if (_mode != CPU_ONLY) {
-            event._thread_state = getThreadFingerprint(ucontext) == 0 ? THREAD_RUNNING : THREAD_SLEEPING;
+            skipped = skippedSamples(siginfo);
+            event._thread_state = getThreadFingerprint(ucontext) == 0 && skipped == 0 ? THREAD_RUNNING : THREAD_SLEEPING;
         }
-        Profiler::instance()->recordSample(ucontext, _interval, EXECUTION_SAMPLE, &event);
+        u64 trace = Profiler::instance()->recordSample(ucontext, _interval, EXECUTION_SAMPLE, &event);
+        if (skipped != 0 && trace != 0) {
+            Profiler::instance()->recordExternalSamples(skipped, skipped * _interval, trace >> 32, (u32)trace,
+                                                        EXECUTION_SAMPLE, &event);
+        }
     }
 }
 

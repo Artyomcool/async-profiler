@@ -13,7 +13,12 @@
 
 typedef void* sigjmp_buf[5];
 
+#ifdef __cplusplus
+extern "C"
+#endif
+void compat_siglongjmp(void** buf);
+
 #define sigsetjmp(buf, savemask)  __builtin_setjmp(buf)
-#define siglongjmp(buf, val)      __builtin_longjmp(buf, 1)
+#define siglongjmp(buf, val)      compat_siglongjmp(buf)
 
 #endif // _COMPAT_WINDOWS_SETJMP_H

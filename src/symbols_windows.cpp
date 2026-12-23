@@ -14,7 +14,9 @@
 #include <windows.h>
 #include <psapi.h>
 #include <string.h>
+#include <algorithm>
 #include <unordered_set>
+#include <vector>
 #include "symbols.h"
 #include "log.h"
 
@@ -38,6 +40,17 @@ UnloadProtection::~UnloadProtection() {
     }
 }
 
+
+const DWORD MAX_LEAF_FUNCTION_SIZE = 64;
+
+struct ExportedSymbol {
+    DWORD rva;
+    const char* name;
+
+    bool operator<(const ExportedSymbol& other) const {
+        return rva < other.rva;
+    }
+};
 
 // Parses in-memory image of a loaded PE module
 class PEParser {
@@ -79,6 +92,9 @@ class PEParser {
         const DWORD* names = (const DWORD*)at(exports->AddressOfNames);
         const WORD* ordinals = (const WORD*)at(exports->AddressOfNameOrdinals);
 
+        std::vector<ExportedSymbol> symbols;
+        symbols.reserve(exports->NumberOfNames);
+
         for (DWORD i = 0; i < exports->NumberOfNames; i++) {
             WORD ordinal = ordinals[i];
             if (ordinal >= exports->NumberOfFunctions) {
@@ -89,8 +105,52 @@ class PEParser {
                 // Skip forwarders: they point to a string inside the export directory
                 continue;
             }
-            _cc->add(at(rva), 0, at(names[i]));
+            ExportedSymbol symbol = {rva, at(names[i])};
+            symbols.push_back(symbol);
         }
+
+        std::sort(symbols.begin(), symbols.end());
+
+        // Export table does not tell symbol sizes. Without them, any address would be attributed
+        // to the nearest preceding exported symbol, even if it belongs to a different function.
+        for (size_t i = 0; i < symbols.size(); i++) {
+            DWORD rva = symbols[i].rva;
+            DWORD next_rva = i + 1 < symbols.size() ? symbols[i + 1].rva : rva;
+            DWORD length = functionLength(rva);
+            if (length == 0 && isCode(rva)) {
+                // A leaf function with no unwind info
+                length = next_rva - rva < MAX_LEAF_FUNCTION_SIZE ? next_rva - rva : MAX_LEAF_FUNCTION_SIZE;
+            }
+            if (length == 0) {
+                length = 1;
+            }
+            _cc->add(at(rva), length, symbols[i].name);
+        }
+    }
+
+    // Finds the size of a function using the exception directory (.pdata)
+    DWORD functionLength(DWORD rva) {
+#if defined(__x86_64__)
+        const IMAGE_DATA_DIRECTORY* dir = directory(IMAGE_DIRECTORY_ENTRY_EXCEPTION);
+        if (dir == NULL) {
+            return 0;
+        }
+
+        const RUNTIME_FUNCTION* table = (const RUNTIME_FUNCTION*)at(dir->VirtualAddress);
+        int low = 0;
+        int high = (int)(dir->Size / sizeof(RUNTIME_FUNCTION)) - 1;
+        while (low <= high) {
+            int mid = (unsigned int)(low + high) >> 1;
+            if (table[mid].BeginAddress < rva) {
+                low = mid + 1;
+            } else if (table[mid].BeginAddress > rva) {
+                high = mid - 1;
+            } else {
+                return table[mid].EndAddress - table[mid].BeginAddress;
+            }
+        }
+#endif
+        return 0;
     }
 
   public:
@@ -132,7 +192,7 @@ static bool isEssentialLibrary(const char* path, const void* image_base) {
         return true;  // async-profiler's own library
     }
 
-    const char* base_name = strrchr(path, '\\');
+    const char* base_name = strrchr(path, '/');
     base_name = base_name != NULL ? base_name + 1 : path;
     return _stricmp(base_name, "jvm.dll") == 0 || _strnicmp(base_name, "j9", 2) == 0;
 }
@@ -163,6 +223,12 @@ void Symbols::parseLibraries(CodeCacheArray* array, bool kernel_symbols, bool es
         if (len == 0 || len >= sizeof(path)) {
             continue;
         }
+
+        // Platform-independent code expects forward slashes in library paths
+        for (char* p = path; *p != 0; p++) {
+            if (*p == '\\') *p = '/';
+        }
+
         if (essential_only && !isEssentialLibrary(path, image_base)) {
             continue;
         }

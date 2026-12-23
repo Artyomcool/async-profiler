@@ -6,6 +6,9 @@
 #include <pthread.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef _WIN32
+#  include <windows.h>
+#endif
 #include "vmStructs.h"
 #include "vmEntry.h"
 #include "j9Ext.h"
@@ -603,9 +606,18 @@ void VMStructs::patchSafeFetch() {
     }
 }
 
+// HotSpot keeps a pointer to the current thread in the OS thread local storage
+static inline void* getThreadSpecific(int index) {
+#ifdef _WIN32
+    return TlsGetValue((DWORD)index);
+#else
+    return pthread_getspecific((pthread_key_t)index);
+#endif
+}
+
 void VMStructs::initTLS(void* vm_thread) {
     for (int i = 0; i < 1024; i++) {
-        if (pthread_getspecific((pthread_key_t)i) == vm_thread) {
+        if (getThreadSpecific(i) == vm_thread) {
             _tls_index = i;
             break;
         }
@@ -651,7 +663,7 @@ void VMStructs::initThreadBridge() {
 }
 
 VMThread* VMThread::current() {
-    return _tls_index >= 0 ? (VMThread*)pthread_getspecific((pthread_key_t)_tls_index) : NULL;
+    return _tls_index >= 0 ? (VMThread*)getThreadSpecific(_tls_index) : NULL;
 }
 
 int VMThread::nativeThreadId(JNIEnv* jni, jthread thread) {

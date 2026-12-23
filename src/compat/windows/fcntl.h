@@ -8,6 +8,15 @@
 
 #include_next <fcntl.h>
 
+// Files are opened in text mode by default on Windows, which corrupts binary output.
+// The profiler never needs newline translation.
+#undef O_RDONLY
+#undef O_WRONLY
+#undef O_RDWR
+#define O_RDONLY  (_O_RDONLY | _O_BINARY)
+#define O_WRONLY  (_O_WRONLY | _O_BINARY)
+#define O_RDWR    (_O_RDWR | _O_BINARY)
+
 #ifndef F_SETFL
 #  define F_GETFL     3
 #  define F_SETFL     4

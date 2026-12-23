@@ -837,6 +837,8 @@ Error Profiler::checkJvmCapabilities() {
             return Error("Could not find VMThread bridge. Unsupported JVM?");
         }
 
+#ifndef _WIN32
+        // Import table patching is not implemented on Windows
         if (_dlopen_entry == NULL) {
             CodeCache* lib = findJvmLibrary("libj9prt");
             if (lib == NULL || (_dlopen_entry = lib->findImport(im_dlopen)) == NULL) {
@@ -862,6 +864,7 @@ Error Profiler::checkJvmCapabilities() {
         if (!VMStructs::libjvm()->hasDebugSymbols()) {
             Log::warn("Install JVM debug symbols to improve profile accuracy");
         }
+#endif // !_WIN32
     }
 
     return Error::OK;
