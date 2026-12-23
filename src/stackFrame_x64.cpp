@@ -13,6 +13,8 @@
 
 #ifdef __APPLE__
 #  define REG(l, m)  _ucontext->uc_mcontext->__ss.__##m
+#elif defined(_WIN32)
+#  define REG(l, m)  _ucontext->CONTEXT_REG_##l
 #else
 #  define REG(l, m)  _ucontext->uc_mcontext.gregs[REG_##l]
 #endif
@@ -39,6 +41,27 @@ uintptr_t StackFrame::link() {
     return 0;
 }
 
+#ifdef _WIN32
+
+// Windows x64 calling convention
+uintptr_t StackFrame::arg0() {
+    return (uintptr_t)REG(RCX, rcx);
+}
+
+uintptr_t StackFrame::arg1() {
+    return (uintptr_t)REG(RDX, rdx);
+}
+
+uintptr_t StackFrame::arg2() {
+    return (uintptr_t)REG(R8, r8);
+}
+
+uintptr_t StackFrame::arg3() {
+    return (uintptr_t)REG(R9, r9);
+}
+
+#else
+
 uintptr_t StackFrame::arg0() {
     return (uintptr_t)REG(RDI, rdi);
 }
@@ -54,6 +77,8 @@ uintptr_t StackFrame::arg2() {
 uintptr_t StackFrame::arg3() {
     return (uintptr_t)REG(RCX, rcx);
 }
+
+#endif
 
 uintptr_t StackFrame::jarg0() {
     return arg1();
@@ -217,6 +242,9 @@ bool StackFrame::checkInterruptedSyscall() {
     } else {
         return retval() == (uintptr_t)-EINTR;
     }
+#elif defined(_WIN32)
+    // Profiling does not interrupt system calls on Windows
+    return false;
 #else
     if (retval() == (uintptr_t)-EINTR) {
         // Workaround for JDK-8237858: restart the interrupted poll() manually.

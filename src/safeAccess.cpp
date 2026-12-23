@@ -18,6 +18,13 @@
 #  define LABEL(sym) asm volatile(".globl " #sym "\n" #sym ":")
 #endif
 
+// The register that holds the second argument of a function
+#ifdef _WIN32
+#  define ARG1_REG "d"
+#else
+#  define ARG1_REG "S"
+#endif
+
 
 extern instruction_t load_end[];
 extern instruction_t load32_end[];
@@ -26,7 +33,7 @@ NOINLINE
 void* SafeAccess::load(void** ptr, void* default_value) {
 #if defined(__x86_64__)
     void* ret;
-    asm volatile("mov (%1), %0" : "=a"(ret) : "r"(ptr), "S"(default_value));
+    asm volatile("mov (%1), %0" : "=a"(ret) : "r"(ptr), ARG1_REG(default_value));
 #elif defined(__i386__)
     void* ret;
     asm volatile("mov (%1), %0" : "=a"(ret) : "r"(ptr), "a"(default_value));
@@ -45,7 +52,7 @@ NOINLINE
 int32_t SafeAccess::load32(int32_t* ptr, int32_t default_value) {
 #if defined(__x86_64__)
     int32_t ret;
-    asm volatile("movl (%1), %0" : "=a"(ret) : "r"(ptr), "S"(default_value));
+    asm volatile("movl (%1), %0" : "=a"(ret) : "r"(ptr), ARG1_REG(default_value));
 #elif defined(__i386__)
     int32_t ret;
     asm volatile("movl (%1), %0" : "=a"(ret) : "r"(ptr), "a"(default_value));

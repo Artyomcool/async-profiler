@@ -103,6 +103,18 @@ ifeq ($(OS),Darwin)
     PACKAGE_NAME=async-profiler-$(PROFILER_VERSION)-$(OS_TAG)
     MERGE=false
   endif
+else ifneq ($(findstring _NT,$(OS)),)
+  # Windows: MinGW-w64 toolchain in MSYS2 or Git Bash environment
+  CXXFLAGS += -static -fdata-sections -ffunction-sections -Wl,--gc-sections -ggdb -Wunused-variable -Wno-psabi
+  ifeq ($(MERGE),true)
+    CXXFLAGS += -fwhole-program
+  endif
+  LIBS=
+  INCLUDES := -Isrc/compat/windows $(INCLUDES) -I$(JAVA_HOME)/include/win32
+  SOEXT=dll
+  LIB_PROFILER=lib/asyncProfiler.dll
+  PACKAGE_EXT=zip
+  OS_TAG=windows
 else
   CXXFLAGS += -U_FORTIFY_SOURCE -Wl,-z,defs -Wl,--exclude-libs,ALL -static-libstdc++ -static-libgcc
   CXXFLAGS += -fdata-sections -ffunction-sections -Wl,--gc-sections -ggdb -Wunused-variable -Wno-psabi
@@ -144,7 +156,12 @@ endif
 
 .PHONY: all jar ni release build-test test clean coverage clean-coverage build-test-java build-test-cpp test-cpp test-java check-md format-md
 
+ifeq ($(OS_TAG),windows)
+# The launcher is not yet ported to Windows
+all: build/lib build/$(LIB_PROFILER) jar build/$(ASPROF_HEADER)
+else
 all: build/bin build/lib build/$(LIB_PROFILER) build/$(ASPROF) jar build/$(JFRCONV) build/$(ASPROF_HEADER)
+endif
 
 jar: build/jar build/$(API_JAR) build/$(CONVERTER_JAR)
 

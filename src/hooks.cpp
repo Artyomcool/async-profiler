@@ -3,6 +3,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+#ifndef _WIN32
+
 #include <dlfcn.h>
 #include <pthread.h>
 #include <signal.h>
@@ -198,3 +200,5 @@ void Hooks::patchLibraries() {
         cc->patchImport(im_pthread_exit, (void*)pthread_exit_hook);
     }
 }
+
+#endif // !_WIN32

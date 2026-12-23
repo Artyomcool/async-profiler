@@ -9,9 +9,15 @@
 #ifdef __APPLE__
 #  define INCBIN_SECTION ".const_data"
 #  define INCBIN_SYMBOL  "_"
+#  define INCBIN_END     ".previous"
+#elif defined(_WIN32)
+#  define INCBIN_SECTION ".section .rdata,\"dr\""
+#  define INCBIN_SYMBOL
+#  define INCBIN_END     ".text"
 #else
 #  define INCBIN_SECTION ".section \".rodata\", \"a\""
 #  define INCBIN_SYMBOL
+#  define INCBIN_END     ".previous"
 #endif
 
 #define INCBIN(NAME, FILE) \
@@ -24,7 +30,7 @@
         ".globl " INCBIN_SYMBOL #NAME "_END\n"\
         INCBIN_SYMBOL #NAME "_END:\n"\
         ".byte 0x00\n"\
-        ".previous\n"\
+        INCBIN_END "\n"\
     );
 
 #define INCBIN_SIZEOF(NAME) (NAME##_END - NAME)

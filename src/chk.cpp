@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-#ifndef __clang__
+#if !defined(__clang__) && !defined(_WIN32)
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -29,4 +29,4 @@ int __sprintf_chk(char* s, int flag, size_t slen, const char* format, ...) {
     return ret;
 }
 
-#endif // __clang__
+#endif // !__clang__ && !_WIN32

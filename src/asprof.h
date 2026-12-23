@@ -9,7 +9,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#ifdef __clang__
+#ifdef _WIN32
+#  define DLLEXPORT __declspec(dllexport)
+#elif defined(__clang__)
 #  define DLLEXPORT __attribute__((visibility("default")))
 #else
 #  define DLLEXPORT __attribute__((visibility("default"),externally_visible))
