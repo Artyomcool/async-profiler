@@ -50,6 +50,42 @@ static u64 performanceFrequency() {
     return freq.QuadPart;
 }
 
+// Thread cycle counters are measured in the units of CPU timestamp counter.
+// Its frequency is found by comparing with the performance counter over a period of time.
+struct CycleCalibration {
+    u64 tsc;
+    u64 qpc;
+
+    CycleCalibration() {
+        LARGE_INTEGER counter;
+        QueryPerformanceCounter(&counter);
+        qpc = counter.QuadPart;
+        tsc = __builtin_ia32_rdtsc();
+    }
+};
+
+static CycleCalibration cycle_calibration_start;
+
+static u64 cyclesPerSecond() {
+    static volatile u64 frequency = 0;
+
+    u64 result = frequency;
+    if (result == 0) {
+        const u64 qpf = performanceFrequency();
+        CycleCalibration now;
+        if (now.qpc - cycle_calibration_start.qpc < qpf / 50) {
+            // Too short period for a reliable estimate
+            Sleep(20);
+            now = CycleCalibration();
+        }
+        result = (u64)((double)(now.tsc - cycle_calibration_start.tsc) * qpf / (now.qpc - cycle_calibration_start.qpc));
+        frequency = result;
+    }
+    return result;
+}
+
+static bool queueApc(int thread_id, int signo, int overrun);
+
 
 // Declarations missing in older SDK headers
 
@@ -404,10 +440,18 @@ u64 OS::threadCpuTime(int thread_id) {
         return 0;
     }
 
+    // Thread times reported by GetThreadTimes() are sampled at clock interrupts,
+    // whereas cycle counters are precise
     u64 result = 0;
-    FILETIME creation, exit, kernel, user;
-    if (GetThreadTimes(thread, &creation, &exit, &kernel, &user)) {
-        result = (toU64(kernel) + toU64(user)) * 100;
+    ULONG64 cycles;
+    u64 frequency = cyclesPerSecond();
+    if (frequency != 0 && QueryThreadCycleTime(thread, &cycles)) {
+        result = cycles / frequency * 1000000000 + cycles % frequency * 1000000000 / frequency;
+    } else {
+        FILETIME creation, exit, kernel, user;
+        if (GetThreadTimes(thread, &creation, &exit, &kernel, &user)) {
+            result = (toU64(kernel) + toU64(user)) * 100;
+        }
     }
 
     if (thread_id != 0) {
@@ -567,6 +611,16 @@ static void CALLBACK apcRoutine(ULONG_PTR param) {
 }
 
 bool OS::sendSignalToThread(int thread_id, int signo) {
+    return queueApc(thread_id, signo, -1);
+}
+
+bool OS::sendSignalToThread(int thread_id, int signo, int overrun) {
+    return queueApc(thread_id, signo, overrun);
+}
+
+// If overrun is negative, requests skipped while the previous one is pending are counted as overruns.
+// Otherwise, the given number of overruns is passed to the handler.
+static bool queueApc(int thread_id, int signo, int overrun) {
     static const QueueUserAPC2Func queue_user_apc2 =
         (QueueUserAPC2Func)GetProcAddress(GetModuleHandleA("kernel32.dll"), "QueueUserAPC2");
 
@@ -583,15 +637,26 @@ bool OS::sendSignalToThread(int thread_id, int signo) {
         return false;
     }
 
-    u64 now = nanotime();
+    u64 now = OS::nanotime();
     if (!__sync_bool_compare_and_swap(&target->pending, 0, 1)) {
         // The thread has not yet handled the previous request: most likely, it is blocked.
-        // Do not flood it with requests, just count the skipped ones.
-        atomicInc(target->skipped);
+        // Do not flood it with requests.
+        if (overrun < 0) {
+            atomicInc(target->skipped);
+        }
         if (now - target->queue_time < APC_REQUEUE_INTERVAL_NS) {
             return false;
         }
+        if (overrun >= 0) {
+            // The caller keeps track of the pending work itself.
+            // Allow a new request in case thread ID has been reused by a new thread.
+            target->queue_time = now;
+            target->pending = 0;
+            return false;
+        }
         // Repeat the request from time to time in case thread ID has been reused by a new thread
+    } else if (overrun >= 0) {
+        target->skipped = overrun;
     }
     target->queue_time = now;
 

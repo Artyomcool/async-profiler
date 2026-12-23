@@ -107,6 +107,31 @@ class ThreadCpuTimeBuffer {
     }
 };
 
+#ifdef _WIN32
+
+// CPU time of a thread that has not been accounted in samples yet
+struct ThreadCpuBudget {
+    u64 last_cpu_time;
+    u64 unsampled;
+};
+
+// A thread that is never found running is sampled anyway after this many intervals of CPU time
+const u64 MAX_UNSAMPLED_INTERVALS = 20;
+
+// A sampling request sent to a thread that executes a system call is handled on return to user mode.
+// For a thread that has just woken up, this would attribute CPU time to the blocking call instead of
+// the code that runs afterwards. The handler declines such samples and gives them back to the timer
+// thread through this table, so that the thread is sampled again later.
+const u32 DECLINED_SLOTS = 4096;
+static volatile int _declined_samples[DECLINED_SLOTS];
+
+static inline volatile int& declinedSamples(int thread_id) {
+    // Thread IDs are multiples of 4 on Windows
+    return _declined_samples[((u32)thread_id >> 2) % DECLINED_SLOTS];
+}
+
+#endif // _WIN32
+
 static ThreadCpuTimeBuffer _thread_cpu_time_buf;
 static ThreadSleepMap _thread_sleep_state;
 static Mutex _thread_sleep_state_lock;
@@ -177,11 +202,22 @@ void WallClock::signalHandler(int signo, siginfo_t* siginfo, void* ucontext) {
         }
     } else {
         ExecutionEvent event(start_time);
-        u64 skipped = 0;
+        // In CPU mode, this is the number of extra sampling intervals of CPU time
+        // the thread has consumed since it was sampled last time
+        u64 skipped = skippedSamples(siginfo);
         if (_mode != CPU_ONLY) {
-            skipped = skippedSamples(siginfo);
             event._thread_state = getThreadFingerprint(ucontext) == 0 && skipped == 0 ? THREAD_RUNNING : THREAD_SLEEPING;
         }
+#ifdef _WIN32
+        else if (skipped + 1 < MAX_UNSAMPLED_INTERVALS) {
+            StackFrame frame(ucontext);
+            uintptr_t pc = frame.pc();
+            if ((pc & 0xfff) >= SYSCALL_SIZE && StackFrame::isSyscall((instruction_t*)(pc - SYSCALL_SIZE))) {
+                __atomic_fetch_add(&declinedSamples(OS::threadId()), (int)(skipped + 1), __ATOMIC_ACQ_REL);
+                return;
+            }
+        }
+#endif
         u64 trace = Profiler::instance()->recordSample(ucontext, _interval, EXECUTION_SAMPLE, &event);
         if (skipped != 0 && trace != 0) {
             Profiler::instance()->recordExternalSamples(skipped, skipped * _interval, trace >> 32, (u32)trace,
@@ -249,6 +285,11 @@ void WallClock::timerLoop() {
     bool thread_filter_enabled = thread_filter->enabled();
     Mode mode = _mode;
 
+#ifdef _WIN32
+    std::map<int, ThreadCpuBudget> cpu_budget;
+    memset((void*)_declined_samples, 0, sizeof(_declined_samples));
+#endif
+
     ThreadList* thread_list = OS::listThreads();
     _thread_cpu_time_buf.reset();
     u64 cycle_start_time = OS::nanotime();
@@ -267,9 +308,54 @@ void WallClock::timerLoop() {
             }
 
             if (mode == CPU_ONLY) {
+#ifdef _WIN32
+                // There are no per-thread CPU timers on Windows. Emulate them by tracking CPU time
+                // of each thread: a thread is sampled once per every interval of consumed CPU time.
+                // Checking thread state alone would favor threads that wake up often for a short time.
+                if (!enabled) {
+                    continue;
+                }
+
+                u64 cpu_time = OS::threadCpuTime(thread_id);
+                if (cpu_time == 0) {
+                    continue;
+                }
+
+                ThreadCpuBudget& budget = cpu_budget[thread_id];
+                if (budget.last_cpu_time != 0 && cpu_time > budget.last_cpu_time) {
+                    budget.unsampled += cpu_time - budget.last_cpu_time;
+                } else if (cpu_time < budget.last_cpu_time) {
+                    // Thread ID has been reused
+                    budget.unsampled = 0;
+                }
+                budget.last_cpu_time = cpu_time;
+
+                volatile int& declined = declinedSamples(thread_id);
+                if (declined != 0) {
+                    budget.unsampled += (u64)__atomic_exchange_n(&declined, 0, __ATOMIC_ACQ_REL) * _interval;
+                }
+
+                if (budget.unsampled < (u64)_interval) {
+                    continue;
+                }
+                // Prefer to sample a thread while it is running in order to get a stack trace of
+                // the code that consumes CPU, unless too much unsampled time has been accumulated
+                if (budget.unsampled < (u64)_interval * MAX_UNSAMPLED_INTERVALS &&
+                        OS::threadState(thread_id) == THREAD_SLEEPING) {
+                    continue;
+                }
+
+                u64 samples = budget.unsampled / _interval;
+                if (OS::sendSignalToThread(thread_id, _signal, (int)(samples - 1))) {
+                    budget.unsampled -= samples * _interval;
+                    signaled_threads++;
+                }
+                continue;
+#else
                 if (!enabled || OS::threadState(thread_id) == THREAD_SLEEPING) {
                     continue;
                 }
+#endif
             } else if (mode == WALL_BATCH) {
                 MutexLocker ml(_thread_sleep_state_lock);
                 ThreadSleepState& tss = _thread_sleep_state[thread_id];
